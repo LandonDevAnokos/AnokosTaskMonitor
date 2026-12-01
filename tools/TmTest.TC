@@ -1,0 +1,193 @@
+//Task Monitor test, run by tools/test_qemu.py.  Included at the end of
+//StartOS.TC, it waits for FdeFa, opens Notepad and Task Monitor, puts a
+//CPU burner on core 1 and drives Task Monitor with the messages a mouse
+//and keyboard would send.  It reports on COM1:
+//  @@TM STEP name   take a screenshot called name.png now
+//  @@TM KEY keys    type keys with QEMU's sendkey
+//  @@TM INFO ...    a line for the log
+//  @@TM FAIL why / @@TM DONE
+
+#define TMT_SER		0x3F8
+
+U0 TmtSerInit()
+{//115200 8N1, FIFOs on.
+  OutU8(TMT_SER+1,0);
+  OutU8(TMT_SER+3,0x80);
+  OutU8(TMT_SER+0,1);
+  OutU8(TMT_SER+1,0);
+  OutU8(TMT_SER+3,3);
+  OutU8(TMT_SER+2,0xC7);
+  OutU8(TMT_SER+4,0x0B);
+}
+
+U0 TmtSay(U8 *fmt,...)
+{
+  U8 *buf=StrPrintJoin(NULL,fmt,argc,argv),*st=buf;
+  I64 i;
+  while (*st) {
+    i=0;
+    while (!(InU8(TMT_SER+5)&0x20) && i++<1000000);
+    OutU8(TMT_SER,*st++);
+  }
+  Free(buf);
+}
+
+U0 TmtStep(U8 *name)
+{//Ask for a screenshot and give the host time to take it.
+  Sleep(1200);
+  TmtSay("@@TM STEP %s\n",name);
+  Sleep(2500);
+}
+
+U0 TmtBurn(I64)
+{//Keep a core busy, yielding now and then (Anokos doesn't preempt).
+  I64 i,x=0;
+  while (TRUE) {
+    for (i=0;i<300000;i++)
+      x+=i;
+    Yield;
+  }
+}
+
+U0 TmtKey(I64 ch,I64 sc,I64 n=1)
+{//Keys for Task Monitor (and its menus and dialogs).
+  while (n-->0) {
+    if (TaskValidate(tm.mon_task))
+      TaskMsg(tm.mon_task,0,MSG_KEY_DOWN,ch,sc,0);
+    Sleep(120);
+  }
+}
+
+U0 TmtMs(I64 code,I64 x,I64 y)
+{//A mouse message for Task Monitor's window, at client point x,y.
+  if (TaskValidate(tm.mon_task) && WndValid(tm.mon_wnd))
+    TaskMsg(tm.mon_task,0,code,WndMsgXY(x,y),tm.mon_wnd,0);
+  Sleep(300);
+}
+
+U0 TmtMenu(I64 which,I64 downs)
+{//Open a menu of the menu bar, go down downs items and choose it.
+  I64 w;
+  TmtMs(MSG_MS_L_DOWN,TmMenuX(NULL,which,&w)+8*fde.s,8*fde.s);
+  Sleep(600);
+  TmtKey(0,SC_CURSOR_DOWN,downs);
+}
+
+U0 TmtTask(I64)
+{
+  F64 t0=tS;
+  CTask *burn=NULL;
+  I64 S;
+  TmtSerInit;
+  TmtSay("@@TM START\n");
+  while (!fde.running || fde.step!=7) {
+    if (tS-t0>240.0) {
+      TmtSay("@@TM FAIL desktop step %d\n",fde.step);
+      return;
+    }
+    Sleep(250);
+  }
+  S=fde.s;
+  TmtSay("@@TM DESKTOP\n");
+  Sleep(3000);
+  if (mp_cnt>1)
+    burn=Spawn(&TmtBurn,NULL,"CPU Burner",1);
+  FdeNoteNew;
+  Sleep(1500);
+  FdeTaskMonNew;
+  Sleep(6000);
+  if (!TaskValidate(tm.mon_task)) {
+    TmtSay("@@TM FAIL open\n");
+    return;
+  }
+  TmtSay("@@TM INFO hooked %d times %d drains %d lost %d cores %d\n",
+	tm.hooked,tm.times_cnt,tm.drains,tm.lost,mp_cnt);
+  TmtStep("tab0-processes");
+//Performance: CPU, Memory, the View menu, one graph per core
+  TmtKey(0,SC_TAB|SCF_CTRL);
+  TmtStep("tab1-performance");
+  TmtKey(0,SC_CURSOR_DOWN);
+  TmtStep("perf-memory");
+  TmtKey(0,SC_CURSOR_UP);
+  TmtMenu(2,10);
+  TmtStep("menu-view");
+  TmtKey('\n',0);
+  TmtStep("perf-cores");
+//The other tabs
+  TmtKey(0,SC_TAB|SCF_CTRL);
+  TmtStep("tab2-startup");
+  TmtKey(0,SC_TAB|SCF_CTRL);
+  TmtStep("tab3-users");
+  TmtKey(0,SC_TAB|SCF_CTRL);
+  TmtStep("tab4-details");
+//Processes: the context menu of Notepad, then its window under it
+  TmtKey(0,SC_TAB|SCF_CTRL);
+  TmtKey(0,SC_HOME);
+  TmtKey(0,SC_CURSOR_DOWN);
+  TaskMsg(tm.mon_task,0,WND_MSG_CMD,WND_CMD_CONTEXT,tm.mon_wnd,0);
+  TmtStep("context-menu");
+  TmtKey(CH_ESC,SC_ESC);
+  TmtKey(0,SC_CURSOR_RIGHT);
+  TmtStep("app-expanded");
+  TmtKey(0,SC_CURSOR_LEFT);
+//End task on the CPU burner: Apps, Notepad, Task Monitor, Background
+//processes, CPU Burner
+  TmtKey(0,SC_HOME);
+  TmtKey(0,SC_CURSOR_DOWN,4);
+  TmtKey(0,SC_DELETE);
+  Sleep(1500);
+  TmtSay("@@TM INFO burner ended %d\n",burn && !TaskValidate(burn));
+  TmtStep("end-task");
+//File, Run new task
+  TmtMenu(0,1);
+  TmtKey('\n',0);
+  Sleep(800);
+  TmtKey('V',0);
+  TmtKey('e',0);
+  TmtKey('r',0);
+  TmtKey(';',0);
+  TmtStep("run-dialog");
+  TmtKey('\n',0);
+  Sleep(2500);
+  TmtStep("run-result");
+//Fewer details, then More details
+  if (WndValid(tm.mon_wnd))
+    WndActivate(tm.mon_wnd);
+  TmtMenu(2,11);
+  TmtKey('\n',0);
+  TmtStep("fewer-details");
+  TmtMs(MSG_MS_L_UP,20*S,tm.mon_wnd->client.h-20*S);
+  TmtStep("more-details");
+//Close it, then Ctrl+Shift+Esc
+  TaskMsg(tm.mon_task,0,WND_MSG_CLOSE,0,tm.mon_wnd,0);
+  Sleep(2000);
+  if (TaskValidate(tm.mon_task)) {
+    TmtSay("@@TM FAIL close\n");
+    return;
+  }
+  TmtSay("@@TM KEY ctrl-shift-esc\n");
+  t0=tS;
+  while (!TaskValidate(tm.mon_task) && tS-t0<30.0)
+    Sleep(200);
+  if (!TaskValidate(tm.mon_task)) {
+    TmtSay("@@TM FAIL shortcut\n");
+    return;
+  }
+  Sleep(3000);
+  TmtStep("shortcut");
+//The start menu and the taskbar's menu
+  TaskMsg(fde.task,0,WND_MSG_CMD,WND_CMD_MENU,fde.wd,0);
+  TmtStep("start-menu");
+  TaskMsg(fde.task,0,MSG_KEY_DOWN,CH_ESC,SC_ESC,0);
+  Sleep(800);
+  TaskMsg(fde.task,0,MSG_MS_R_DOWN,
+	WndMsgXY(fde.tray_x-60*S,fde.bar_h/2),fde.bar,0);
+  TmtStep("taskbar-menu");
+  TaskMsg(fde.task,0,MSG_KEY_DOWN,CH_ESC,SC_ESC,0);
+  Sleep(500);
+  TmtSay("@@TM INFO hooked %d times %d drains %d lost %d\n",
+	tm.hooked,tm.times_cnt,tm.drains,tm.lost);
+  TmtSay("@@TM DONE\n");
+}
+
+Spawn(&TmtTask,NULL,"TM Test");

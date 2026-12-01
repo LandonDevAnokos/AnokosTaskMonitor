@@ -1,0 +1,6 @@
+# TerryC sources are bytes with LF endings, like Anokos src/
+src/** -text
+icons/*.GFX binary
+tools/** text eol=lf
+*.md text eol=lf
+*.TC linguist-language=HolyC
